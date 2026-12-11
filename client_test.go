@@ -69,7 +69,7 @@ var tunnelsJSON = fmt.Sprintf("[%s]", tunnelStateJSON)
 var scConfiguration = ClientConfiguration{
 	Experimental: []string{"http2", "proxy"},
 	Regions: []region.Region{
-		{Name: "us-west", URL: "https://api.us-west-1.saucelabs.com/rest/v1"},
+		{Name: "us-west", URL: "https://api.us-west-1.saucelabs.com/rest/v1", OAuth2URL: "https://api.us-west-1.saucelabs.com/oauth/oauth2"},
 	},
 	JobWaitTimeout:       300,
 	ClientStatusInterval: 30,
@@ -143,6 +143,14 @@ func stringResponse(s string) R {
 			body = fmt.Sprintf(`{"user-agent": "%s"}`, q.Header.Get("user-agent"))
 		}
 
+		_, _ = io.WriteString(r, body)
+	}
+}
+
+func authenticationHeaderResponse() R {
+	return func(r http.ResponseWriter, q *http.Request) {
+		r.WriteHeader(http.StatusOK)
+		body := fmt.Sprintf(`{"Authorization": "%s"}`, q.Header.Get("Authorization"))
 		_, _ = io.WriteString(r, body)
 	}
 }
@@ -1087,4 +1095,312 @@ func TestClientRequestHeaders(t *testing.T) {
 	err := client.executeRequest(context.Background(), http.MethodGet, server.URL, nil, &r)
 	assert.NoErrorf(err, "Unexpected error received: %+v", err)
 	assert.Truef(strings.EqualFold(r["user-agent"], "SauceLabs/tunnelrest-go"), "Unexpected user-agent header: %+v", r)
+}
+
+func TestClientDefaultsToBasicAuth(t *testing.T) {
+	assert := assertLib.New(t)
+	r := make(map[string]string)
+
+	server := multiResponseServer([]resp{
+		{
+			handler: authenticationHeaderResponse(),
+			path:    "/",
+			method:  http.MethodGet,
+		},
+	})
+
+	defer server.Close()
+
+	client := &Client{
+		BaseURL: server.URL,
+		User:    "test",
+		APIKey:  "test",
+	}
+
+	err := client.executeRequest(context.Background(), http.MethodGet, server.URL, nil, &r)
+	assert.NoErrorf(err, "Unexpected error received: %+v", err)
+	assert.Truef(strings.EqualFold(r["Authorization"], "Basic dGVzdDp0ZXN0"), "Unexpected Authorization header: %+v", r)
+}
+
+func TestClientOAuth2Token(t *testing.T) {
+	assert := assertLib.New(t)
+	r := make(map[string]string)
+
+	server := multiResponseServer([]resp{
+		{
+			handler: authenticationHeaderResponse(),
+			path:    "/",
+			method:  http.MethodGet,
+		},
+	})
+
+	defer server.Close()
+
+	client := &Client{
+		BaseURL:  server.URL,
+		User:     "test",
+		APIKey:   "test",
+		AuthType: OAUTH2,
+	}
+
+	client.OAuth2Token.Store(&OAuth2Token{AccessToken: "TEST_TOKEN"})
+
+	err := client.executeRequest(context.Background(), http.MethodGet, server.URL, nil, &r)
+	assert.NoErrorf(err, "Unexpected error received: %+v", err)
+	assert.Truef(strings.EqualFold(r["Authorization"], "Bearer TEST_TOKEN"), "Unexpected Authorization header: %+v", r)
+}
+
+func TestClientOAuth2TokenRaisesErrorOnEmptyToken(t *testing.T) {
+	assert := assertLib.New(t)
+	r := make(map[string]string)
+
+	server := multiResponseServer([]resp{
+		{
+			handler: authenticationHeaderResponse(),
+			path:    "/",
+			method:  http.MethodGet,
+		},
+	})
+
+	defer server.Close()
+
+	client := &Client{
+		BaseURL:  server.URL,
+		User:     "test",
+		APIKey:   "test",
+		AuthType: OAUTH2,
+	}
+
+	err := client.executeRequest(context.Background(), http.MethodGet, server.URL, nil, &r)
+	assert.ErrorContains(err, "OAuth2 mode selected for client but no token was set")
+}
+
+func TestGetOAuth2TokenHappyPath(t *testing.T) {
+	assert := assertLib.New(t)
+
+	jsonResponse, err := json.Marshal(OAuth2TokenIssueResponse{AccessToken: "abc", RefreshToken: "def", ExpiresIn: 30})
+
+	assert.NoError(err, "Failed to marshal the OAuth2TokenIssueResponse")
+
+	// Create a mock server that responds with IAM OAuth2 token.
+	server := multiResponseServer([]resp{
+		{
+			path:    "/token",
+			handler: stringResponse(string(jsonResponse)),
+			method:  http.MethodPost,
+		},
+	})
+	defer server.Close()
+
+	client := &Client{
+		BaseURL:       server.URL,
+		OAuth2BaseURL: server.URL,
+		User:          tunnelUser,
+	}
+
+	currentTime := time.Now()
+	token, err := client.GetOAuth2Token(context.Background())
+	assert.NoErrorf(err,
+		"Client.GetOAuth2Token errored %+v\n", err)
+
+	assert.Equal(token.AccessToken, "abc")
+
+	// check if computed RefreshAfter is within 1 second of expected one calculated from current time to account for
+	// test variations
+
+	expectedMinRefreshAfter := currentTime.Add(time.Second * time.Duration(29))
+	expectedMaxRefreshAfter := currentTime.Add(time.Second * time.Duration(31))
+
+	assert.Greater(token.RefreshAfter, expectedMinRefreshAfter)
+	assert.Less(token.RefreshAfter, expectedMaxRefreshAfter)
+}
+
+func TestGetOAuth2TokenError(t *testing.T) {
+	assert := assertLib.New(t)
+
+	// Create a mock server that responds with the example info JSON.
+	server := multiResponseServer([]resp{
+		{
+			path:    "/token",
+			handler: errorResponse(500, "shame"),
+			method:  http.MethodPost,
+		},
+	})
+	defer server.Close()
+
+	client := &Client{
+		BaseURL:       server.URL,
+		OAuth2BaseURL: server.URL,
+		User:          tunnelUser,
+	}
+
+	token, err := client.GetOAuth2Token(context.Background())
+	assert.ErrorContains(err, "shame")
+	assert.Nil(token)
+}
+
+func TestClientInitDoesNotFetchOAuthWhenNotEnabled(t *testing.T) {
+	assert := assertLib.New(t)
+
+	// Create a mock server that responds with IAM OAuth2 token.
+	server := multiResponseServer([]resp{
+		{
+			path:    "/token",
+			handler: errorResponse(500, "shame"),
+			method:  http.MethodPost,
+		},
+	})
+	defer server.Close()
+
+	client := &Client{
+		BaseURL:       server.URL,
+		OAuth2BaseURL: server.URL,
+		User:          tunnelUser,
+	}
+
+	err := client.Init(context.Background())
+
+	assert.NoError(err)
+}
+
+func TestClientInitFetchesOAuth2Token(t *testing.T) {
+	assert := assertLib.New(t)
+
+	jsonResponse, err := json.Marshal(OAuth2TokenIssueResponse{AccessToken: "abc", RefreshToken: "def", ExpiresIn: 30})
+	assert.NoError(err, "Failed to marshal the OAuth2TokenIssueResponse")
+
+	// Create a mock server that responds with IAM OAuth2 token.
+	server := multiResponseServer([]resp{
+		{
+			path:    "/token",
+			handler: stringResponse(string(jsonResponse)),
+			method:  http.MethodPost,
+		},
+	})
+	defer server.Close()
+
+	client := &Client{
+		BaseURL:       server.URL,
+		OAuth2BaseURL: server.URL,
+		User:          tunnelUser,
+		AuthType:      OAUTH2,
+	}
+
+	err = client.Init(context.Background())
+	assert.NoError(err)
+
+	assert.Equal(client.OAuth2Token.Load().AccessToken, "abc")
+
+}
+
+func TestClientRefreshTokenRefreshesEmptyOne(t *testing.T) {
+	assert := assertLib.New(t)
+
+	jsonResponse, err := json.Marshal(OAuth2TokenIssueResponse{AccessToken: "abc", RefreshToken: "def", ExpiresIn: 30})
+	assert.NoError(err, "Failed to marshal the OAuth2TokenIssueResponse")
+
+	// Create a mock server that responds with IAM OAuth2 token.
+	server := multiResponseServer([]resp{
+		{
+			path:    "/token",
+			handler: stringResponse(string(jsonResponse)),
+			method:  http.MethodPost,
+		},
+	})
+	defer server.Close()
+
+	client := &Client{
+		BaseURL:       server.URL,
+		OAuth2BaseURL: server.URL,
+		User:          tunnelUser,
+		AuthType:      OAUTH2,
+	}
+
+	err = client.RefreshOAuth2Token(context.Background())
+	assert.NoError(err)
+
+	assert.Equal(client.OAuth2Token.Load().AccessToken, "abc")
+}
+
+func TestClientRefreshTokenDoesNotRefreshWhenTimeIsNotRight(t *testing.T) {
+	assert := assertLib.New(t)
+
+	firstResponse, err := json.Marshal(OAuth2TokenIssueResponse{AccessToken: "abc", RefreshToken: "def", ExpiresIn: 30})
+	assert.NoError(err, "Failed to marshal the OAuth2TokenIssueResponse")
+
+	secondResponse, err := json.Marshal(OAuth2TokenIssueResponse{AccessToken: "xyz", RefreshToken: "def", ExpiresIn: 30})
+	assert.NoError(err, "Failed to marshal the OAuth2TokenIssueResponse")
+
+	// Create a mock server that responds with IAM OAuth2 token.
+	server := multiResponseServer([]resp{
+		{
+			path:    "/token",
+			handler: stringResponse(string(firstResponse)),
+			method:  http.MethodPost,
+		},
+		{
+			path:    "/token",
+			handler: stringResponse(string(secondResponse)),
+			method:  http.MethodPost,
+		},
+	})
+
+	defer server.Close()
+
+	client := &Client{
+		BaseURL:       server.URL,
+		OAuth2BaseURL: server.URL,
+		User:          tunnelUser,
+		AuthType:      OAUTH2,
+	}
+
+	client.Init(context.Background())
+	assert.Equal(client.OAuth2Token.Load().AccessToken, "abc")
+
+	err = client.RefreshOAuth2Token(context.Background())
+	assert.NoError(err)
+
+	assert.Equal(client.OAuth2Token.Load().AccessToken, "abc")
+}
+
+func TestClientRefreshTokenHappyPath(t *testing.T) {
+	assert := assertLib.New(t)
+
+	// ExpiresIn is 0 so refresh will trigger because time resolution here is in nanoseconds
+	firstResponse, err := json.Marshal(OAuth2TokenIssueResponse{AccessToken: "abc", RefreshToken: "def", ExpiresIn: 0})
+	assert.NoError(err, "Failed to marshal the OAuth2TokenIssueResponse")
+
+	secondResponse, err := json.Marshal(OAuth2TokenIssueResponse{AccessToken: "xyz", RefreshToken: "def", ExpiresIn: 30})
+	assert.NoError(err, "Failed to marshal the OAuth2TokenIssueResponse")
+
+	// Create a mock server that responds with IAM OAuth2 token.
+	server := multiResponseServer([]resp{
+		{
+			path:    "/token",
+			handler: stringResponse(string(firstResponse)),
+			method:  http.MethodPost,
+		},
+		{
+			path:    "/token",
+			handler: stringResponse(string(secondResponse)),
+			method:  http.MethodPost,
+		},
+	})
+
+	defer server.Close()
+
+	client := &Client{
+		BaseURL:       server.URL,
+		OAuth2BaseURL: server.URL,
+		User:          tunnelUser,
+		AuthType:      OAUTH2,
+	}
+
+	client.Init(context.Background())
+	assert.Equal(client.OAuth2Token.Load().AccessToken, "abc")
+
+	err = client.RefreshOAuth2Token(context.Background())
+	assert.NoError(err)
+
+	assert.Equal(client.OAuth2Token.Load().AccessToken, "xyz")
 }

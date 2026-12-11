@@ -1,7 +1,12 @@
 package rest
 
 import (
+	"cmp"
 	"fmt"
+	"net/url"
+	"reflect"
+	"strings"
+	"time"
 
 	"github.com/saucelabs/tunnelrest-go/region"
 )
@@ -159,6 +164,43 @@ type SCVersions struct {
 	Warning       []string                      `json:"warning,omitempty"`
 	Downloads     DownloadByPlatform            `json:"downloads"`
 	AllDownloads  map[string]DownloadByPlatform `json:"all_downloads,omitempty"`
+}
+
+type OAuth2Token struct {
+	AccessToken string
+	// OAuth2 token endpoint gives us number of seconds after which token expires - we convert
+	// that to a timestamp after which token should be refreshed. Token fetching logic will assume
+	// a resonable time window (like 80% of token expiration) to allow scheduled refreshes
+	RefreshAfter time.Time
+}
+
+type OAuth2TokenIssueRequest struct {
+	GrantType    string `json:"grant_type"`
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+	Audience     string `json:"audience"`
+}
+
+// convert to url.Values type map, because OAuth2 endpoints need urlencoded form and not json :(
+func (r OAuth2TokenIssueRequest) ToURLValues() url.Values {
+	values := url.Values{}
+
+	t := reflect.TypeOf(r)
+	v := reflect.ValueOf(r)
+
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		fieldTag := strings.Split(field.Tag.Get("json"), ",")[0]
+		values.Add(cmp.Or(fieldTag, field.Name), v.Field(i).String())
+	}
+
+	return values
+}
+
+type OAuth2TokenIssueResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	ExpiresIn    uint   `json:"expires_in"`
 }
 
 func (m Memory) String() string {
