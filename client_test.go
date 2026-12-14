@@ -1206,10 +1206,10 @@ func TestGetOAuth2TokenHappyPath(t *testing.T) {
 	assert.Equal(token.AccessToken, "abc")
 
 	// check if computed RefreshAfter is within 1 second of expected one calculated from current time to account for
-	// test variations
+	// test variations. RefreshAfter is calculated as currentTimestamp + 0.8 * ExpiresIn (seconds)
 
-	expectedMinRefreshAfter := currentTime.Add(time.Second * time.Duration(29))
-	expectedMaxRefreshAfter := currentTime.Add(time.Second * time.Duration(31))
+	expectedMinRefreshAfter := currentTime.Add(time.Second * time.Duration(int(30.0*0.8)-1))
+	expectedMaxRefreshAfter := currentTime.Add(time.Second * time.Duration(int(30.0*0.8)+1))
 
 	assert.Greater(token.RefreshAfter, expectedMinRefreshAfter)
 	assert.Less(token.RefreshAfter, expectedMaxRefreshAfter)

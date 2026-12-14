@@ -424,7 +424,9 @@ func (c *Client) GetOAuth2Token(
 		return nil, err
 	}
 
-	refreshAfter := time.Now().Add(time.Second * time.Duration(resp.ExpiresIn))
+	// set RefreshAfter timestamp to 80% of token lifecycle, if expiration is 60 mins, this gives
+	// us 12 minutes of space to refresh token
+	refreshAfter := time.Now().Add(time.Second * time.Duration(int(float64(resp.ExpiresIn)*0.8)))
 
 	return &OAuth2Token{AccessToken: resp.AccessToken, RefreshAfter: refreshAfter}, nil
 
