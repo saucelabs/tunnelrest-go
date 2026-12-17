@@ -84,7 +84,6 @@ func (c *Client) Init(ctx context.Context) error {
 		}
 
 		c.OAuth2Token.Store(token)
-
 	}
 
 	return nil
@@ -417,7 +416,6 @@ func (c *Client) GetOAuth2Token(
 	}
 
 	url := fmt.Sprintf("%s/token", c.OAuth2BaseURL)
-
 	err := c.executeRequestWithAuthType(ctx, http.MethodPost, url, req.ToURLValues(), &resp, NO_AUTH)
 
 	if err != nil {
@@ -451,7 +449,6 @@ func (c *Client) RefreshOAuth2Token(ctx context.Context) error {
 
 		c.OAuth2Token.Store(token)
 	}
-
 	return nil
 
 }
