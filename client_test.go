@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1137,10 +1138,11 @@ func TestClientOAuth2Token(t *testing.T) {
 	defer server.Close()
 
 	client := &Client{
-		BaseURL:  server.URL,
-		User:     "test",
-		APIKey:   "test",
-		AuthType: OAUTH2,
+		BaseURL:     server.URL,
+		User:        "test",
+		APIKey:      "test",
+		AuthType:    OAUTH2,
+		OAuth2Token: &atomic.Pointer[OAuth2Token]{},
 	}
 
 	client.OAuth2Token.Store(&OAuth2Token{AccessToken: "TEST_TOKEN"})
@@ -1165,10 +1167,11 @@ func TestClientOAuth2TokenRaisesErrorOnEmptyToken(t *testing.T) {
 	defer server.Close()
 
 	client := &Client{
-		BaseURL:  server.URL,
-		User:     "test",
-		APIKey:   "test",
-		AuthType: OAUTH2,
+		BaseURL:     server.URL,
+		User:        "test",
+		APIKey:      "test",
+		AuthType:    OAUTH2,
+		OAuth2Token: &atomic.Pointer[OAuth2Token]{},
 	}
 
 	err := client.executeRequest(context.Background(), http.MethodGet, server.URL, nil, &r)
@@ -1314,6 +1317,7 @@ func TestClientRefreshTokenRefreshesEmptyOne(t *testing.T) {
 		OAuth2BaseURL: server.URL,
 		User:          tunnelUser,
 		AuthType:      OAUTH2,
+		OAuth2Token:   &atomic.Pointer[OAuth2Token]{},
 	}
 
 	err = client.RefreshOAuth2Token(context.Background())

@@ -54,7 +54,7 @@ type Client struct {
 
 	// we use atomic Pointer to avoid race conditions between client requests
 	// and token refreshing
-	OAuth2Token atomic.Pointer[OAuth2Token]
+	OAuth2Token *atomic.Pointer[OAuth2Token]
 
 	// User is the name or ID of the user who executes the request.
 	User string
@@ -73,6 +73,8 @@ type Client struct {
 }
 
 func (c *Client) Init(ctx context.Context) error {
+
+	c.OAuth2Token = &atomic.Pointer[OAuth2Token]{}
 
 	if c.AuthType == OAUTH2 {
 		var token *OAuth2Token
@@ -134,7 +136,13 @@ func (c *Client) executeRequestWithAuthType(
 ) error {
 	var reader io.Reader
 
-	if authType == OAUTH2 {
+	if c.OAuth2Token == nil && authType == OAUTH2 {
+		return &ClientError{
+			Err:        fmt.Errorf("OAuth2 mode selected but Client is not properly initialized"),
+			StatusCode: 0,
+			URL:        util.SanitizedRawURL(_url),
+		}
+	} else if authType == OAUTH2 {
 		token := c.OAuth2Token.Load()
 		if token == nil || token.AccessToken == "" {
 			return &ClientError{
@@ -142,7 +150,6 @@ func (c *Client) executeRequestWithAuthType(
 				StatusCode: 0,
 				URL:        util.SanitizedRawURL(_url),
 			}
-
 		}
 	}
 
@@ -434,7 +441,11 @@ func (c *Client) GetOAuth2Token(
 func (c *Client) RefreshOAuth2Token(ctx context.Context) error {
 
 	if c.AuthType != OAUTH2 {
-		return fmt.Errorf("Trying to refresh OAuth2 token on a client without OAuth2 enabled")
+		return fmt.Errorf("Trying to refresh OAuth2 token on a Client without OAuth2 enabled")
+	}
+
+	if c.OAuth2Token == nil {
+		return fmt.Errorf("Trying to refresh OAuth2 token on a Client which is not properly initialized.")
 	}
 
 	currentToken := c.OAuth2Token.Load()
