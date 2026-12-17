@@ -123,6 +123,7 @@ type ClientConfiguration struct {
 	ScproxyReadLimit     int             `json:"scproxy_read_limit,omitempty"`
 	ServerStatusInterval int             `json:"server_status_interval,omitempty"`
 	ServerStatusTimeout  int             `json:"server_status_timeout,omitempty"`
+	OAuth2CheckInterval  int             `json:"oauth2_check_interval,omitempty"`
 	StartTimeout         int             `json:"start_timeout,omitempty"`
 }
 
