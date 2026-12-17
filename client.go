@@ -9,9 +9,19 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/saucelabs/tunnelrest-go/util"
+)
+
+type AuthType uint
+
+const (
+	BASIC_AUTH AuthType = 0 // BASIC_AUTH is zero because even if it's left uninitialized in Client it will default
+	// to old behavior
+	NO_AUTH AuthType = 1
+	OAUTH2  AuthType = 2
 )
 
 const (
@@ -32,11 +42,19 @@ const (
 type Client struct {
 	// BaseURL is REST API URL used for Sauce Connect queries.
 	BaseURL string
+	// OAuth2 URL is URL prefix for OAuth2 endpoints (like /token /revoke, etc)
+	OAuth2BaseURL string
 	// UserAgent specifies the user agent to be sent in the request.
 	// If not set default value is used.
 	UserAgent string
 	// Headers that are set on each request.
 	Headers map[string]string
+
+	AuthType AuthType
+
+	// we use atomic Pointer to avoid race conditions between client requests
+	// and token refreshing
+	OAuth2Token *atomic.Pointer[OAuth2Token]
 
 	// User is the name or ID of the user who executes the request.
 	User string
@@ -52,6 +70,25 @@ type Client struct {
 
 	// RoundTrip is used to make HTTP requests, if not set, the default http.Client is used.
 	RoundTrip func(*http.Request) (*http.Response, error)
+}
+
+func (c *Client) Init(ctx context.Context) error {
+
+	c.OAuth2Token = &atomic.Pointer[OAuth2Token]{}
+
+	if c.AuthType == OAUTH2 {
+		var token *OAuth2Token
+		var err error
+		token, err = c.GetOAuth2Token(ctx)
+
+		if err != nil {
+			return err
+		}
+
+		c.OAuth2Token.Store(token)
+	}
+
+	return nil
 }
 
 func (c *Client) decode(reader io.ReadCloser, v interface{}) error {
@@ -78,26 +115,64 @@ func (c *Client) encode(writer io.Writer, v interface{}) error {
 	return encodeJSON(writer, v)
 }
 
-// Execute HTTP request - with context, and return an io.ReadCloser to be
-// decoded. All errors are type (`ClientError`).
+// Execute HTTP request with auth type stored in Client
 func (c *Client) executeRequest(
 	ctx context.Context,
 	method, url string,
 	request, response interface{},
 ) error {
+
+	return c.executeRequestWithAuthType(ctx, method, url, request, response, c.AuthType)
+
+}
+
+// Execute HTTP request - with context, and return an io.ReadCloser to be
+// decoded. All errors are type (`ClientError`). Auth type is enforced on function call
+func (c *Client) executeRequestWithAuthType(
+	ctx context.Context,
+	method, _url string,
+	request, response interface{},
+	authType AuthType,
+) error {
 	var reader io.Reader
+
+	if c.OAuth2Token == nil && authType == OAUTH2 {
+		return &ClientError{
+			Err:        fmt.Errorf("OAuth2 mode selected but Client is not properly initialized"),
+			StatusCode: 0,
+			URL:        util.SanitizedRawURL(_url),
+		}
+	} else if authType == OAUTH2 {
+		token := c.OAuth2Token.Load()
+		if token == nil || token.AccessToken == "" {
+			return &ClientError{
+				Err:        fmt.Errorf("OAuth2 mode selected for client but no token was set"),
+				StatusCode: 0,
+				URL:        util.SanitizedRawURL(_url),
+			}
+		}
+	}
 
 	// Encode request JSON if needed.
 	if request != nil {
+
 		var buf bytes.Buffer
 
-		if err := c.encode(&buf, request); err != nil {
-			// If Go fails to encode JSON, an encoding error is treated as an
-			// internal server error.
-			return &ClientError{
-				Err:        err,
-				StatusCode: http.StatusInternalServerError,
-				URL:        util.SanitizedRawURL(url),
+		// if type is url.Values, use internal encoding and not json
+		switch request.(type) {
+
+		case url.Values:
+			buf.WriteString(request.(url.Values).Encode())
+
+		default:
+			if err := c.encode(&buf, request); err != nil {
+				// If Go fails to encode JSON, an encoding error is treated as an
+				// internal server error.
+				return &ClientError{
+					Err:        err,
+					StatusCode: http.StatusInternalServerError,
+					URL:        util.SanitizedRawURL(_url),
+				}
 			}
 		}
 
@@ -109,13 +184,13 @@ func (c *Client) executeRequest(
 	// response headers and body.
 	//
 	// Note: It has to be less than the global HTTP client timeout.
-	req, err := http.NewRequestWithContext(ctx, method, url, reader)
+	req, err := http.NewRequestWithContext(ctx, method, _url, reader)
 	if err != nil {
 		// Any error here is treated as an internal server error.
 		return &ClientError{
 			Err:        err,
 			StatusCode: http.StatusInternalServerError,
-			URL:        util.SanitizedRawURL(url),
+			URL:        util.SanitizedRawURL(_url),
 		}
 	}
 
@@ -130,9 +205,31 @@ func (c *Client) executeRequest(
 	}
 
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
 
-	req.SetBasicAuth(c.User, c.APIKey)
+	switch request.(type) {
+
+	case url.Values:
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	default:
+		req.Header.Set("Content-Type", "application/json")
+
+	}
+
+	switch authType {
+	case BASIC_AUTH:
+		req.SetBasicAuth(c.User, c.APIKey)
+
+	case NO_AUTH:
+		break
+
+	case OAUTH2:
+		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.OAuth2Token.Load().AccessToken))
+
+	default:
+		return fmt.Errorf("Unknown authType value: %d", authType)
+
+	}
 
 	var resp *http.Response
 	if c.RoundTrip != nil {
@@ -309,6 +406,62 @@ func (c *Client) create(ctx context.Context, req any) (TunnelStateWithMessages, 
 	err := c.executeRequest(ctx, http.MethodPost, url, req, &tunnel)
 
 	return tunnel, err
+}
+
+// Gets OAuth2 token using username and api key stored in Client
+func (c *Client) GetOAuth2Token(
+	ctx context.Context,
+) (*OAuth2Token, error) {
+
+	var resp OAuth2TokenIssueResponse
+
+	req := OAuth2TokenIssueRequest{
+		GrantType:    "client_credentials",
+		ClientID:     c.User,
+		ClientSecret: c.APIKey,
+		Audience:     "sauce-api",
+	}
+
+	url := fmt.Sprintf("%s/token", c.OAuth2BaseURL)
+	err := c.executeRequestWithAuthType(ctx, http.MethodPost, url, req.ToURLValues(), &resp, NO_AUTH)
+
+	if err != nil {
+		return nil, err
+	}
+
+	// set RefreshAfter timestamp to 80% of token lifecycle, if expiration is 60 mins, this gives
+	// us 12 minutes of space to refresh token
+	refreshAfter := time.Now().Add(time.Second * time.Duration(int(float64(resp.ExpiresIn)*0.8)))
+
+	return &OAuth2Token{AccessToken: resp.AccessToken, RefreshAfter: refreshAfter}, nil
+
+}
+
+// if current time is past RefreshAfter, fetch new token and replace the stored one
+func (c *Client) RefreshOAuth2Token(ctx context.Context) error {
+
+	if c.AuthType != OAUTH2 {
+		return fmt.Errorf("Trying to refresh OAuth2 token on a Client without OAuth2 enabled")
+	}
+
+	if c.OAuth2Token == nil {
+		return fmt.Errorf("Trying to refresh OAuth2 token on a Client which is not properly initialized.")
+	}
+
+	currentToken := c.OAuth2Token.Load()
+	currentTime := time.Now()
+
+	if currentToken == nil || currentTime.After(currentToken.RefreshAfter) {
+		token, err := c.GetOAuth2Token(ctx)
+
+		if err != nil {
+			return err
+		}
+
+		c.OAuth2Token.Store(token)
+	}
+	return nil
+
 }
 
 // GetSCUpdates retrieves user messages, and the client version/platform
