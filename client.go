@@ -18,10 +18,10 @@ import (
 type AuthType uint
 
 const (
-	BASIC_AUTH AuthType = 0 // BASIC_AUTH is zero because even if it's left uninitialized in Client it will default
+	BasicAuth AuthType = 0 // is zero because even if it's left uninitialized in Client it will default
 	// to old behavior
-	NO_AUTH AuthType = 1
-	OAUTH2  AuthType = 2
+	NoAuth AuthType = 1
+	OAuth2 AuthType = 2
 )
 
 const (
@@ -76,7 +76,7 @@ func (c *Client) Init(ctx context.Context) error {
 
 	c.OAuth2Token = &atomic.Pointer[OAuth2Token]{}
 
-	if c.AuthType == OAUTH2 {
+	if c.AuthType == OAuth2 {
 		var token *OAuth2Token
 		var err error
 		token, err = c.GetOAuth2Token(ctx)
@@ -130,25 +130,25 @@ func (c *Client) executeRequest(
 // decoded. All errors are type (`ClientError`). Auth type is enforced on function call
 func (c *Client) executeRequestWithAuthType(
 	ctx context.Context,
-	method, _url string,
+	method, reqUrl string,
 	request, response interface{},
 	authType AuthType,
 ) error {
 	var reader io.Reader
 
-	if c.OAuth2Token == nil && authType == OAUTH2 {
+	if c.OAuth2Token == nil && authType == OAuth2 {
 		return &ClientError{
 			Err:        fmt.Errorf("OAuth2 mode selected but Client is not properly initialized"),
 			StatusCode: 0,
-			URL:        util.SanitizedRawURL(_url),
+			URL:        util.SanitizedRawURL(reqUrl),
 		}
-	} else if authType == OAUTH2 {
+	} else if authType == OAuth2 {
 		token := c.OAuth2Token.Load()
 		if token == nil || token.AccessToken == "" {
 			return &ClientError{
 				Err:        fmt.Errorf("OAuth2 mode selected for client but no token was set"),
 				StatusCode: 0,
-				URL:        util.SanitizedRawURL(_url),
+				URL:        util.SanitizedRawURL(reqUrl),
 			}
 		}
 	}
@@ -159,10 +159,10 @@ func (c *Client) executeRequestWithAuthType(
 		var buf bytes.Buffer
 
 		// if type is url.Values, use internal encoding and not json
-		switch request.(type) {
+		switch v := request.(type) {
 
 		case url.Values:
-			buf.WriteString(request.(url.Values).Encode())
+			buf.WriteString(v.Encode())
 
 		default:
 			if err := c.encode(&buf, request); err != nil {
@@ -171,7 +171,7 @@ func (c *Client) executeRequestWithAuthType(
 				return &ClientError{
 					Err:        err,
 					StatusCode: http.StatusInternalServerError,
-					URL:        util.SanitizedRawURL(_url),
+					URL:        util.SanitizedRawURL(reqUrl),
 				}
 			}
 		}
@@ -184,13 +184,13 @@ func (c *Client) executeRequestWithAuthType(
 	// response headers and body.
 	//
 	// Note: It has to be less than the global HTTP client timeout.
-	req, err := http.NewRequestWithContext(ctx, method, _url, reader)
+	req, err := http.NewRequestWithContext(ctx, method, reqUrl, reader)
 	if err != nil {
 		// Any error here is treated as an internal server error.
 		return &ClientError{
 			Err:        err,
 			StatusCode: http.StatusInternalServerError,
-			URL:        util.SanitizedRawURL(_url),
+			URL:        util.SanitizedRawURL(reqUrl),
 		}
 	}
 
@@ -217,17 +217,20 @@ func (c *Client) executeRequestWithAuthType(
 	}
 
 	switch authType {
-	case BASIC_AUTH:
+	case BasicAuth:
 		req.SetBasicAuth(c.User, c.APIKey)
 
-	case NO_AUTH:
-		break
-
-	case OAUTH2:
+	case NoAuth:
+		// do nothing
+	case OAuth2:
 		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.OAuth2Token.Load().AccessToken))
 
 	default:
-		return fmt.Errorf("Unknown authType value: %d", authType)
+		return &ClientError{
+			Err:        fmt.Errorf("unknown authType parameter set in Client"),
+			StatusCode: 0,
+			URL:        util.SanitizedRawURL(reqUrl),
+		}
 
 	}
 
@@ -423,7 +426,7 @@ func (c *Client) GetOAuth2Token(
 	}
 
 	url := fmt.Sprintf("%s/token", c.OAuth2BaseURL)
-	err := c.executeRequestWithAuthType(ctx, http.MethodPost, url, req.ToURLValues(), &resp, NO_AUTH)
+	err := c.executeRequestWithAuthType(ctx, http.MethodPost, url, req.ToURLValues(), &resp, NoAuth)
 
 	if err != nil {
 		return nil, err
@@ -440,12 +443,12 @@ func (c *Client) GetOAuth2Token(
 // if current time is past RefreshAfter, fetch new token and replace the stored one
 func (c *Client) RefreshOAuth2Token(ctx context.Context) error {
 
-	if c.AuthType != OAUTH2 {
-		return fmt.Errorf("Trying to refresh OAuth2 token on a Client without OAuth2 enabled")
+	if c.AuthType != OAuth2 {
+		return fmt.Errorf("trying to refresh OAuth2 token on a Client without OAuth2 enabled")
 	}
 
 	if c.OAuth2Token == nil {
-		return fmt.Errorf("Trying to refresh OAuth2 token on a Client which is not properly initialized.")
+		return fmt.Errorf("trying to refresh OAuth2 token on a Client which is not properly initialized.")
 	}
 
 	currentToken := c.OAuth2Token.Load()

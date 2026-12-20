@@ -156,6 +156,50 @@ func authenticationHeaderResponse() R {
 	}
 }
 
+// simulate /token endpoint
+func oauth2TokenEndpointResponse(expectedClientId string, expectedClientSecret string, accessToken string) R {
+	return func(w http.ResponseWriter, q *http.Request) {
+
+		jsonResponse, err := json.Marshal(OAuth2TokenIssueResponse{AccessToken: accessToken, RefreshToken: accessToken, ExpiresIn: 30})
+
+		if err != nil {
+			http.Error(w, fmt.Sprintf("failed to marshal the OAuth2TokenIssueResponse: %s", err), 0)
+			return
+		}
+
+		if q.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
+			http.Error(w, "expected application/x-www-form-urlencoded content-type", http.StatusBadRequest)
+			return
+		}
+
+		err = q.ParseForm()
+
+		if err != nil {
+			http.Error(w, fmt.Sprintf("failed to parse request form: %s", err), http.StatusBadRequest)
+			return
+		}
+
+		if grantType := q.PostForm.Get("grant_type"); grantType != "client_credentials" {
+			http.Error(w, fmt.Sprintf("expected 'client_credentials' as grant_type but got: %s", grantType), http.StatusBadRequest)
+			return
+		}
+
+		if clientId := q.PostForm.Get("client_id"); clientId != expectedClientId {
+			http.Error(w, fmt.Sprintf("expected '%s' as grant_type but got: %s", expectedClientId, clientId), http.StatusBadRequest)
+			return
+		}
+
+		if clientSecret := q.PostForm.Get("client_secret"); clientSecret != expectedClientSecret {
+			http.Error(w, fmt.Sprintf("expected '%s' as client_secret but got: %s", expectedClientId, clientSecret), http.StatusBadRequest)
+			return
+
+		}
+
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, string(jsonResponse))
+	}
+}
+
 func errorResponse(code int, s string) R {
 	return func(r http.ResponseWriter, _ *http.Request) {
 		http.Error(r, s, code)
@@ -1141,7 +1185,7 @@ func TestClientOAuth2Token(t *testing.T) {
 		BaseURL:     server.URL,
 		User:        "test",
 		APIKey:      "test",
-		AuthType:    OAUTH2,
+		AuthType:    OAuth2,
 		OAuth2Token: &atomic.Pointer[OAuth2Token]{},
 	}
 
@@ -1170,7 +1214,7 @@ func TestClientOAuth2TokenRaisesErrorOnEmptyToken(t *testing.T) {
 		BaseURL:     server.URL,
 		User:        "test",
 		APIKey:      "test",
-		AuthType:    OAUTH2,
+		AuthType:    OAuth2,
 		OAuth2Token: &atomic.Pointer[OAuth2Token]{},
 	}
 
@@ -1181,24 +1225,22 @@ func TestClientOAuth2TokenRaisesErrorOnEmptyToken(t *testing.T) {
 func TestGetOAuth2TokenHappyPath(t *testing.T) {
 	assert := assertLib.New(t)
 
-	jsonResponse, err := json.Marshal(OAuth2TokenIssueResponse{AccessToken: "abc", RefreshToken: "def", ExpiresIn: 30})
-
-	assert.NoError(err, "Failed to marshal the OAuth2TokenIssueResponse")
-
 	// Create a mock server that responds with IAM OAuth2 token.
 	server := multiResponseServer([]resp{
 		{
 			path:    "/token",
-			handler: stringResponse(string(jsonResponse)),
+			handler: oauth2TokenEndpointResponse(tunnelUser, "secret", "tokenContent"),
 			method:  http.MethodPost,
 		},
 	})
+
 	defer server.Close()
 
 	client := &Client{
 		BaseURL:       server.URL,
 		OAuth2BaseURL: server.URL,
 		User:          tunnelUser,
+		APIKey:        "secret",
 	}
 
 	currentTime := time.Now()
@@ -1206,7 +1248,7 @@ func TestGetOAuth2TokenHappyPath(t *testing.T) {
 	assert.NoErrorf(err,
 		"Client.GetOAuth2Token errored %+v\n", err)
 
-	assert.Equal(token.AccessToken, "abc")
+	assert.Equal("tokenContent", token.AccessToken)
 
 	// check if computed RefreshAfter is within 1 second of expected one calculated from current time to account for
 	// test variations. RefreshAfter is calculated as currentTimestamp + 0.8 * ExpiresIn (seconds)
@@ -1286,7 +1328,7 @@ func TestClientInitFetchesOAuth2Token(t *testing.T) {
 		BaseURL:       server.URL,
 		OAuth2BaseURL: server.URL,
 		User:          tunnelUser,
-		AuthType:      OAUTH2,
+		AuthType:      OAuth2,
 	}
 
 	err = client.Init(context.Background())
@@ -1316,7 +1358,7 @@ func TestClientRefreshTokenRefreshesEmptyOne(t *testing.T) {
 		BaseURL:       server.URL,
 		OAuth2BaseURL: server.URL,
 		User:          tunnelUser,
-		AuthType:      OAUTH2,
+		AuthType:      OAuth2,
 		OAuth2Token:   &atomic.Pointer[OAuth2Token]{},
 	}
 
@@ -1324,6 +1366,30 @@ func TestClientRefreshTokenRefreshesEmptyOne(t *testing.T) {
 	assert.NoError(err)
 
 	assert.Equal(client.OAuth2Token.Load().AccessToken, "abc")
+}
+
+func TestClientRefreshTokenOnBasicAuthClient(t *testing.T) {
+	assert := assertLib.New(t)
+
+	// Create a mock server that responds with IAM OAuth2 token.
+	server := multiResponseServer([]resp{
+		{
+			path:    "/token",
+			handler: oauth2TokenEndpointResponse("abc", "abc", "abc"),
+			method:  http.MethodPost,
+		},
+	})
+	defer server.Close()
+
+	client := &Client{
+		BaseURL:       server.URL,
+		OAuth2BaseURL: server.URL,
+		User:          tunnelUser,
+		AuthType:      BasicAuth,
+	}
+
+	err := client.RefreshOAuth2Token(context.Background())
+	assert.ErrorContains(err, "trying to refresh OAuth2 token on a Client without OAuth2 enabled")
 }
 
 func TestClientRefreshTokenDoesNotRefreshWhenTimeIsNotRight(t *testing.T) {
@@ -1355,10 +1421,11 @@ func TestClientRefreshTokenDoesNotRefreshWhenTimeIsNotRight(t *testing.T) {
 		BaseURL:       server.URL,
 		OAuth2BaseURL: server.URL,
 		User:          tunnelUser,
-		AuthType:      OAUTH2,
+		AuthType:      OAuth2,
 	}
 
-	client.Init(context.Background())
+	err = client.Init(context.Background())
+	assert.NoError(err)
 	assert.Equal(client.OAuth2Token.Load().AccessToken, "abc")
 
 	err = client.RefreshOAuth2Token(context.Background())
@@ -1397,10 +1464,11 @@ func TestClientRefreshTokenHappyPath(t *testing.T) {
 		BaseURL:       server.URL,
 		OAuth2BaseURL: server.URL,
 		User:          tunnelUser,
-		AuthType:      OAUTH2,
+		AuthType:      OAuth2,
 	}
 
-	client.Init(context.Background())
+	err = client.Init(context.Background())
+	assert.NoError(err)
 	assert.Equal(client.OAuth2Token.Load().AccessToken, "abc")
 
 	err = client.RefreshOAuth2Token(context.Background())

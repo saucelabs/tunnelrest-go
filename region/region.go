@@ -10,7 +10,7 @@ import (
 type Region struct {
 	Name      string `json:"name"`
 	URL       string `json:"url"`
-	OAuth2URL string `json:"oauth2_url"`
+	OAuth2URL string `json:"oauth2_url,omitempty"`
 }
 
 // String interface implementation.
