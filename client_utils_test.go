@@ -11,15 +11,16 @@ import (
 const (
 	fullUpdatesURL = "https://saucelabs.com/rest/v1/sah/tunnels/info/updates?" +
 		"client_host=linux-arm64&client_version=4.7.1&configuration=" +
-		"eyJleHBlcmltZW50YWwiOlsiaHR0cDIiLCJwcm94eSJdLCJqb2Jfd2FpdF90aW1l" +
-		"b3V0IjozMDAsImtncF9oYW5kc2hha2VfdGltZW91dCI6MTUsIm1heF9taXNzZWRf" +
-		"YWNrcyI6MzAwLCJjbGllbnRfc3RhdHVzX2ludGVydmFsIjozMCwiY2xpZW50X3N0" +
-		"YXR1c190aW1lb3V0IjoxNSwicmVnaW9ucyI6W3sibmFtZSI6InVzLXdlc3QiLCJ1" +
-		"cmwiOiJodHRwczovL2FwaS51cy13ZXN0LTEuc2F1Y2VsYWJzLmNvbS9yZXN0L3Yx" +
-		"In1dLCJzY3Byb3h5X3dyaXRlX2xpbWl0IjoxMDAsInNjcHJveHlfcmVhZF9saW1p" +
-		"dCI6MTAwLCJzZXJ2ZXJfc3RhdHVzX2ludGVydmFsIjoxMCwic2VydmVyX3N0YXR1" +
-		"c190aW1lb3V0Ijo1LCJzdGFydF90aW1lb3V0Ijo0NX0" +
-		"%3D&region=us-west&tunnel_name=my-tunnel&tunnel_pool=true"
+		"eyJleHBlcmltZW50YWwiOlsiaHR0cDIiLCJwcm94eSJdLCJqb2Jfd2FpdF90" +
+		"aW1lb3V0IjozMDAsImtncF9oYW5kc2hha2VfdGltZW91dCI6MTUsIm1heF9t" +
+		"aXNzZWRfYWNrcyI6MzAwLCJjbGllbnRfc3RhdHVzX2ludGVydmFsIjozMCwi" +
+		"Y2xpZW50X3N0YXR1c190aW1lb3V0IjoxNSwicmVnaW9ucyI6W3sibmFtZSI6" +
+		"InVzLXdlc3QiLCJ1cmwiOiJodHRwczovL2FwaS51cy13ZXN0LTEuc2F1Y2VsY" +
+		"WJzLmNvbS9yZXN0L3YxIiwib2F1dGgyX3VybCI6Imh0dHBzOi8vYXBpLnVzLX" +
+		"dlc3QtMS5zYXVjZWxhYnMuY29tL29hdXRoL29hdXRoMiJ9XSwic2Nwcm94eV9" +
+		"3cml0ZV9saW1pdCI6MTAwLCJzY3Byb3h5X3JlYWRfbGltaXQiOjEwMCwic2Vyd" +
+		"mVyX3N0YXR1c19pbnRlcnZhbCI6MTAsInNlcnZlcl9zdGF0dXNfdGltZW91dCI6NSwic3RhcnRfdGltZW91dCI6NDV9" +
+		"&region=us-west&tunnel_name=my-tunnel&tunnel_pool=true"
 )
 
 func Test_urlGenerator(t *testing.T) {
